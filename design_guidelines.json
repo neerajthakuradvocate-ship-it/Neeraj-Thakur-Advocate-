@@ -1,0 +1,198 @@
+{
+  "project_name": "Judgement Pro — Court-Grade Headnote Generator",
+  "app_archetype": "desktop_legal_publication_workspace",
+  "design_philosophy": "Precision Jurisprudence meets Swiss Desktop Ergonomics: A sharp, ink-and-parchment legal aesthetic paired with a modern 3-pane productivity environment built for Indian advocates, law reporters, and judicial clerks.",
+  "theme_strategy": {
+    "default_mode": "light",
+    "optional_mode": "dark",
+    "rationale": "Indian law reporting (AIR, SCC, SCR, Chawla) is grounded in physical paper volumes, off-white bond paper, and black ink. Light mode provides authentic high-contrast reading fidelity for courtroom briefs and publication drafting, with a toggleable Deep Slate dark mode for late-night research chambers."
+  },
+  "typography": {
+    "ui_sans": {
+      "font_family": "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
+      "weights": {
+        "regular": "400",
+        "medium": "500",
+        "semibold": "600",
+        "bold": "700"
+      },
+      "usage": "App chrome, pane headers, tabs, buttons, step progress indicators, metrics, metadata chips, status badges"
+    },
+    "legal_serif": {
+      "font_family": "'EB Garamond', 'Cormorant Garamond', 'Merriweather', 'Times New Roman', Georgia, serif",
+      "weights": {
+        "regular": "400",
+        "italic": "400 italic",
+        "semibold": "600",
+        "bold": "700",
+        "black": "800"
+      },
+      "usage": "Judgement viewer text, paragraph citations, Headnote preview, Court-ready export render, Chawla-style Catchwords, Ratio Decidendi blocks"
+    },
+    "court_mono": {
+      "font_family": "'JetBrains Mono', 'IBM Plex Mono', Menlo, Consolas, monospace",
+      "usage": "Paragraph markers (e.g. [¶14]), Act/Section citations, pipeline execution logs, token counts, Kanoon doc IDs"
+    },
+    "type_scale": {
+      "h1_title": "text-2xl sm:text-3xl font-bold tracking-tight",
+      "h2_section": "text-xl sm:text-2xl font-semibold tracking-tight",
+      "h3_catchwords": "text-sm sm:text-base font-bold uppercase tracking-[0.12em]",
+      "h4_subhead": "text-xs sm:text-sm font-semibold uppercase tracking-wider",
+      "body_ui": "text-sm leading-normal",
+      "body_legal": "text-[15px] leading-[1.75] font-normal",
+      "headnote_held": "text-[14.5px] leading-[1.8] italic",
+      "caption": "text-xs text-muted-foreground",
+      "footnote": "text-[11px] uppercase tracking-widest text-muted-foreground/80 font-mono"
+    }
+  },
+  "color_palette": {
+    "light_mode": {
+      "background_primary": "#FBFBFA",
+      "paper_canvas": "#FFFFFF",
+      "surface_elevated": "#F4F3EE",
+      "surface_active": "#ECEAE3",
+      "border_default": "#E2DFD6",
+      "border_subtle": "#ECEAE4",
+      "text_primary": "#1A1A18",
+      "text_secondary": "#57564F",
+      "text_tertiary": "#87867E",
+      "court_navy": "#0E1A2B",
+      "ink_crimson": "#8B1E1E",
+      "holding_emerald": "#155724",
+      "holding_emerald_bg": "#EAF5ED",
+      "ratio_amber": "#855800",
+      "ratio_amber_bg": "#FEF8E7",
+      "obiter_slate": "#4A5568",
+      "obiter_slate_bg": "#EDF2F7",
+      "traceback_highlight": "#FEF08A",
+      "traceback_glow": "rgba(234, 179, 8, 0.45)"
+    },
+    "dark_mode": {
+      "background_primary": "#0D1117",
+      "paper_canvas": "#161B22",
+      "surface_elevated": "#1C2128",
+      "surface_active": "#242C35",
+      "border_default": "#30363D",
+      "border_subtle": "#21262D",
+      "text_primary": "#F0F6FC",
+      "text_secondary": "#8B949E",
+      "text_tertiary": "#6E7681",
+      "court_navy": "#1F6FEB",
+      "ink_crimson": "#F85149",
+      "holding_emerald": "#3FB950",
+      "holding_emerald_bg": "rgba(63, 185, 80, 0.15)",
+      "ratio_amber": "#D29922",
+      "ratio_amber_bg": "rgba(210, 153, 34, 0.15)",
+      "obiter_slate": "#8B949E",
+      "obiter_slate_bg": "rgba(139, 148, 158, 0.15)",
+      "traceback_highlight": "#854D0E",
+      "traceback_glow": "rgba(234, 179, 8, 0.35)"
+    }
+  },
+  "layout_architecture": {
+    "structure": "Windows Desktop App Frame with Titlebar + Top Command Bar + 3-Pane Resizable/Collapsible Layout + Court-Grade Preview Modal / Split Drawer",
+    "top_bar": {
+      "height": "h-14",
+      "content": "Windows title drag area, Judgement Pro Branding, Indian Kanoon Live Query / Upload Trigger, Pipeline Status chip, Fast Gemini Mode toggle, Quick Export dropdown, Theme Switcher, Advocate Settings"
+    },
+    "three_pane_workspace": {
+      "pane_1_library_search": {
+        "title": "Docket & Kanoon Search",
+        "default_width": "w-72 sm:w-80 min-w-[260px] max-w-[380px]",
+        "features": [
+          "Search Indian Kanoon / Local Library search bar with filters (Supreme Court, High Courts, Year 1950-2026, Act / Bench filter)",
+          "Uploaded judgments & cached landmark dossiers (e.g., Kesavananda Bharati, Navtej Johar, Maneka Gandhi, K.S. Puttaswamy, Shayara Bano)",
+          "Filter pills: 'All Judgements', 'Headnotes Generated', 'Pending Verification', 'Exported'",
+          "Document upload button (accepts .txt, .pdf, .docx, pasted legal transcripts)"
+        ]
+      },
+      "pane_2_judgement_viewer": {
+        "title": "Court Judgment Record",
+        "flex": "flex-1 min-w-[340px]",
+        "features": [
+          "Legal Publication Header: Bench, Court name, Civil/Criminal Appeal No., Date of Judgment, Appearances (Counsels)",
+          "Continuous numbered paragraphs [¶ 1], [¶ 2] with quick copy and highlight pins",
+          "Interactive Traceback Target: When user clicks any sentence in Headnote Editor, this pane auto-scrolls smoothly to the exact source paragraph with radiant amber glow animation",
+          "Search within judgement with match tally and jump navigation",
+          "Ratio vs Obiter colorized margin brackets (Judicial ruling vs remarks)"
+        ]
+      },
+      "pane_3_headnote_editor": {
+        "title": "Chawla/SCC Headnote Studio & Traceback",
+        "default_width": "w-80 lg:w-[440px] xl:w-[480px] min-w-[320px]",
+        "features": [
+          "Multi-pass Gemini Pipeline Status indicator with 6 live phases: 1. Structural Parse -> 2. Issue Extraction -> 3. Holding Extraction -> 4. Ratio vs Obiter -> 5. Headnote Assembly -> 6. Court Verification",
+          "Structured Editorial Blocks with Approve / Edit / Reject buttons: Catchwords, Subject Laws/Acts, Facts of the Case, Issues Framed, Held (Decision), Ratio Decidendi (Binding Law), Obiter Dicta (Observations), Cases Referred/Overruled",
+          "Sentence-to-Paragraph Traceback: Every sentence has a badge like '[¶ 14]' or is clickable to highlight source paragraph in Pane 2",
+          "Editorial confidence score badge (e.g. '98% Court-Grade Citation match')"
+        ]
+      }
+    },
+    "court_ready_preview_mode": {
+      "format": "Authentic Chawla / SCC / All India Reporter (AIR) publication layout",
+      "style": "Chawla-style serif, centered ornate header, bold capital catchwords divided by dashes, indented holding clause starting with 'Held, that...', Advocate verification badge, court cover sheet with optional firm letterhead, export to Court-Ready PDF and DOCX"
+    }
+  },
+  "interactive_flows_to_implement": {
+    "flow_1_kanoon_search_and_load": "Search box allows instant querying of landmark cases or pasting Indian Kanoon URL / query. Selection immediately populates Pane 2 with paragraph-tagged text and metadata.",
+    "flow_2_multipass_generation": "Click 'Generate Publication Headnote' triggers the simulated/Gemini 6-stage pipeline with progress percentages and phase highlights.",
+    "flow_3_source_traceback": "Clicking any sentence or paragraph pill in the headnote jumps Pane 2 directly to that paragraph, highlighting it with an animated border and pulse.",
+    "flow_4_block_approval_and_editing": "Each block (Facts, Issues, Held, Ratio, Cases Cited) can be individually approved (green check), edited inline, or marked for revision.",
+    "flow_5_court_ready_preview_modal": "Toggle between 3-pane editing and Full Court-Ready Preview showing exact A4 printable Chawla-style publication draft.",
+    "flow_6_advocate_letterhead_settings": "Settings modal allowing Advocate Name, Bar Council Enrollment No., Chamber Address, Firm Emblem/Letterhead, and 'AI-Assisted Draft, Verified by Advocate' certification toggle.",
+    "flow_7_pdf_docx_export": "One-click court export producing formatted downloadable text/print-ready view with proper pagination, header, and advocate verification stamp."
+  },
+  "image_urls": {
+    "court_library_study": {
+      "url": "https://images.pexels.com/photos/6077091/pexels-photo-6077091.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Supreme Court classic library study room with gavel and lady justice",
+      "category": "law_library_hero_background",
+      "usage": "Used in workspace welcome banner, empty states, or about chamber modal"
+    },
+    "lady_justice_gavel": {
+      "url": "https://images.pexels.com/photos/6077123/pexels-photo-6077123.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Lady justice bronze figurine and wooden gavel on green felt bench",
+      "category": "legal_symbol_branding",
+      "usage": "Chamber branding header, empty search state illustration"
+    },
+    "legal_seal_stamp": {
+      "url": "https://images.unsplash.com/photo-1619418602850-35ad20aa1700?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NjZ8MHwxfHNlYXJjaHwxfHxsYXd5ZXIlMjBkb2N1bWVudHMlMjBzdGFtcHxlbnwwfHx8fDE3ODg5NTUxMTV8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Wooden rubber verification stamp on open court legal brief",
+      "category": "court_verification_badge",
+      "usage": "Advocate verification certificate watermark, export cover sheet"
+    }
+  },
+  "component_structure_guide": {
+    "header": "src/components/legal/AppHeader.js - Windows title bar, Kanoon search trigger, export CTAs, settings",
+    "sidebar_library": "src/components/legal/DocketLibraryPane.js - Document list, Indian Kanoon search modal, filters, upload dropzone",
+    "judgement_viewer": "src/components/legal/JudgementViewerPane.js - Paragraph-tagged full judgment text with scroll-to-target and margin indicators",
+    "headnote_editor": "src/components/legal/HeadnoteEditorPane.js - 6-stage pipeline status, structured blocks (Catchwords, Ratio, Held, Cases), sentence traceback triggers",
+    "chawla_preview_modal": "src/components/legal/CourtReadyPreviewModal.js - Pixel-perfect Chawla / SCC serif layout with letterhead and advocate sign-off",
+    "settings_modal": "src/components/legal/SettingsModal.js - Advocate details, Bar registration, API keys, letterhead configuration",
+    "pipeline_progress_bar": "src/components/legal/PipelineProgressBar.js - Visual multi-pass Gemini status with step badges"
+  },
+  "data_testid_specifications": {
+    "search_input": "data-testid=\"kanoon-search-input\"",
+    "search_submit": "data-testid=\"kanoon-search-button\"",
+    "generate_headnote_btn": "data-testid=\"generate-headnote-button\"",
+    "view_preview_btn": "data-testid=\"view-court-preview-button\"",
+    "export_pdf_btn": "data-testid=\"export-court-pdf-button\"",
+    "export_docx_btn": "data-testid=\"export-court-docx-button\"",
+    "approve_block_btn": "data-testid=\"approve-block-{blockId}\"",
+    "edit_block_btn": "data-testid=\"edit-block-{blockId}\"",
+    "traceback_sentence": "data-testid=\"traceback-sentence-{sentenceId}\"",
+    "judgement_paragraph": "data-testid=\"judgement-para-{paraNumber}\"",
+    "settings_btn": "data-testid=\"open-settings-button\"",
+    "theme_toggle": "data-testid=\"theme-toggle-button\"",
+    "upload_judgement_btn": "data-testid=\"upload-judgement-button\""
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the 3-pane desktop architecture: Library/Search (Left), Judgement Viewer with paragraph tags (Center), and Headnote Editor Studio (Right).",
+    "Implement genuine sentence-to-paragraph traceback: clicking any sentence in the headnote must auto-scroll Judgement Viewer (pane 2) to the matching [¶ N] with radiant highlighting.",
+    "Render the Headnote Preview in classic Indian law publication format (Chawla / SCC / AIR): Bold uppercase catchwords separated by hyphens, Subject Acts in italics, indented 'Held' block, distinguished 'Ratio Decidendi' vs 'Obiter Dicta'.",
+    "Include pre-loaded landmark Indian Supreme Court judgments (e.g. K.S. Puttaswamy v. Union of India (Privacy), Shayara Bano (Triple Talaq), Navtej Singh Johar (Section 377), Kesavananda Bharati (Basic Structure)) so the app is instantly rich and testable.",
+    "Provide a simulated and live Gemini pipeline progress tracker showing the 6 distinct passes (Structural parse, Issue extraction, Holding extraction, Ratio vs Obiter, Assembly, Verification).",
+    "Support both Light mode (default legal parchment/ivory) and Dark mode (judicial slate), with clean contrast abiding by WCAG AA / APCA standards.",
+    "Include full Advocate / Firm letterhead customization with 'AI-assisted draft, verified by advocate' courtroom disclaimer."
+  ]
+}
