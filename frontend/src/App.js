@@ -78,7 +78,7 @@ function AppHeader({ dark, setDark, onOpenSettings, onExport, hasHeadnote }) {
 }
 
 /* ============== LIBRARY / SEARCH PANE ============== */
-function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
+function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange, onStartBulk }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState("library"); // library | kanoon
   const [kanoonRes, setKanoonRes] = useState([]);
@@ -89,6 +89,15 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
   const [uploading, setUploading] = useState(false);
   const [urlInput, setUrlInput] = useState("");
   const [urlLoading, setUrlLoading] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [checked, setChecked] = useState(new Set());
+
+  function toggleCheck(id) {
+    const next = new Set(checked);
+    next.has(id) ? next.delete(id) : next.add(id);
+    setChecked(next);
+  }
+  function exitSelect() { setSelectMode(false); setChecked(new Set()); }
 
   async function loadLibrary(searchTerm) {
     setLibLoading(true);
@@ -198,7 +207,7 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
             {urlLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LinkIcon className="w-4 h-4" />}
           </button>
         </div>
-        <div className="flex gap-1">
+        <div className="flex gap-1 items-center">
           {["library", "kanoon"].map((t) => (
             <button
               key={t}
@@ -209,7 +218,39 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
               {t === "library" ? `Library (${library.length})` : `Kanoon Results (${kanoonRes.length})`}
             </button>
           ))}
+          {tab === "library" && library.length > 0 && (
+            <button
+              data-testid="toggle-select-mode"
+              className={classNames("ml-auto px-2 py-1 text-[11px] font-semibold rounded", selectMode ? "jp-btn-primary" : "jp-btn")}
+              onClick={() => (selectMode ? exitSelect() : setSelectMode(true))}
+              title={selectMode ? "Cancel selection" : "Bulk select for headnote generation"}
+            >
+              {selectMode ? "Cancel" : "Select"}
+            </button>
+          )}
         </div>
+        {selectMode && (
+          <div className="flex items-center gap-2 pt-1">
+            <div className="text-[11px] font-mono-court" style={{ color: "var(--jp-ink-2)" }}>
+              {checked.size} selected
+            </div>
+            <button
+              className="text-[10px] underline"
+              style={{ color: "var(--jp-ink-3)" }}
+              onClick={() => setChecked(new Set(library.map((j) => j.id)))}
+            >
+              select all
+            </button>
+            <button
+              data-testid="bulk-generate-button"
+              className="jp-btn jp-btn-crimson ml-auto text-[11px] py-1"
+              disabled={checked.size === 0}
+              onClick={() => { onStartBulk(Array.from(checked)); exitSelect(); }}
+            >
+              <Sparkles className="w-3 h-3" /> Generate ({checked.size})
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto jp-scroll">
@@ -225,13 +266,24 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
               <div
                 key={j.id}
                 data-testid={`library-item-${j.id}`}
-                onClick={() => onSelect(j.id)}
+                onClick={() => (selectMode ? toggleCheck(j.id) : onSelect(j.id))}
                 className={classNames(
-                  "group px-3 py-2 rounded cursor-pointer border transition-all",
-                  selectedId === j.id ? "border-2" : "border-transparent hover:bg-[var(--jp-elev)]"
+                  "group px-3 py-2 rounded cursor-pointer border transition-all flex gap-2 items-start",
+                  selectedId === j.id && !selectMode ? "border-2" : "border-transparent hover:bg-[var(--jp-elev)]"
                 )}
-                style={selectedId === j.id ? { background: "var(--jp-elev)", borderColor: "var(--jp-navy)" } : {}}
+                style={selectedId === j.id && !selectMode ? { background: "var(--jp-elev)", borderColor: "var(--jp-navy)" } : (selectMode && checked.has(j.id) ? { background: "var(--jp-amber-bg)", borderColor: "var(--jp-amber)" } : {})}
               >
+                {selectMode && (
+                  <input
+                    type="checkbox"
+                    data-testid={`select-check-${j.id}`}
+                    className="mt-1 accent-[var(--jp-navy)]"
+                    checked={checked.has(j.id)}
+                    onChange={() => toggleCheck(j.id)}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                )}
+                <div className="flex-1 min-w-0">
                 <div className="font-serif-legal text-[14px] font-semibold leading-snug line-clamp-2">
                   {j.title}
                 </div>
@@ -252,6 +304,7 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
+                </div>
                 </div>
               </div>
             ))}
@@ -758,6 +811,100 @@ function CourtPreviewModal({ open, onClose, judgement, headnote, settings }) {
   );
 }
 
+/* ============== BULK PROGRESS MODAL ============== */
+function BulkProgressModal({ jobId, onClose, onDone }) {
+  const [job, setJob] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!jobId) return;
+    let stop = false;
+    async function tick() {
+      try {
+        const { data } = await axios.get(`${API}/bulk/jobs/${jobId}`);
+        if (stop) return;
+        setJob(data);
+        if (data.status === "done") { onDone && onDone(); return; }
+        setTimeout(tick, 2000);
+      } catch (e) {
+        if (!stop) { setError("Lost connection to job."); }
+      }
+    }
+    tick();
+    return () => { stop = true; };
+  }, [jobId, onDone]);
+
+  if (!jobId) return null;
+  const pct = job ? Math.round((job.completed / job.total) * 100) : 0;
+  const items = job ? job.order.map((id) => ({ id, ...job.items[id] })) : [];
+  const statusIcon = {
+    queued: <span className="jp-badge">queued</span>,
+    running: <span className="jp-badge jp-badge-amber shimmer flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> running</span>,
+    done: <span className="jp-badge jp-badge-emerald flex items-center gap-1"><Check className="w-3 h-3" /> done</span>,
+    failed: <span className="jp-badge jp-badge-crimson flex items-center gap-1"><X className="w-3 h-3" /> failed</span>,
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center" onClick={onClose} data-testid="bulk-progress-modal">
+      <div className="jp-card p-5 w-full max-w-2xl" onClick={(e) => e.stopPropagation()} style={{ background: "var(--jp-paper)" }}>
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h3 className="font-serif-legal text-lg font-bold">Bulk Headnote Generation</h3>
+            <div className="text-xs" style={{ color: "var(--jp-ink-3)" }}>
+              Multi-pass Gemini pipeline runs sequentially per judgement (~30-45s each).
+            </div>
+          </div>
+          <button className="jp-btn !p-1" onClick={onClose}><X className="w-4 h-4" /></button>
+        </div>
+
+        {error && <div className="text-xs mb-2" style={{ color: "var(--jp-crimson)" }}>{error}</div>}
+        {!job && <div className="text-sm shimmer">Starting job…</div>}
+
+        {job && (
+          <>
+            <div className="mb-3">
+              <div className="flex justify-between text-[11px] mb-1 font-mono-court" style={{ color: "var(--jp-ink-2)" }}>
+                <span>{job.completed} / {job.total} complete</span>
+                <span>succeeded: {job.succeeded} · failed: {job.failed}</span>
+              </div>
+              <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: "var(--jp-elev)" }}>
+                <div className="h-full transition-all" style={{ width: `${pct}%`, background: job.status === "done" ? "var(--jp-emerald)" : "var(--jp-navy)" }} />
+              </div>
+            </div>
+            <div className="max-h-[50vh] overflow-y-auto jp-scroll space-y-1.5 pr-1">
+              {items.map((it) => (
+                <div key={it.id} className="flex items-center gap-2 px-2 py-1.5 rounded" style={{ background: "var(--jp-elev)" }}>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13px] font-serif-legal truncate">{it.title}</div>
+                    {it.status === "done" && (
+                      <div className="text-[10px] font-mono-court" style={{ color: "var(--jp-ink-3)" }}>
+                        confidence {it.confidence}% traced
+                      </div>
+                    )}
+                    {it.status === "failed" && (
+                      <div className="text-[10px]" style={{ color: "var(--jp-crimson)" }}>{it.error}</div>
+                    )}
+                  </div>
+                  {statusIcon[it.status] || statusIcon.queued}
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end mt-4">
+              <button
+                data-testid="bulk-close-button"
+                className="jp-btn jp-btn-primary"
+                onClick={onClose}
+                disabled={job.status !== "done"}
+              >
+                {job.status === "done" ? "Close" : "Running… you can keep working"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ============== MAIN APP ============== */
 export default function App() {
   const [dark, setDark] = useState(false);
@@ -770,6 +917,7 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [bulkJobId, setBulkJobId] = useState(null);
   const [settings, setSettings] = useState(() => {
     try { return JSON.parse(localStorage.getItem("jp_settings") || "{}"); } catch { return {}; }
   });
@@ -845,6 +993,12 @@ export default function App() {
             onSelect={setSelectedId}
             refreshKey={refreshKey}
             onLibraryChange={() => setRefreshKey((k) => k + 1)}
+            onStartBulk={async (ids) => {
+              try {
+                const { data } = await axios.post(`${API}/bulk/generate`, { judgement_ids: ids });
+                setBulkJobId(data.id);
+              } catch (e) { alert("Bulk start failed: " + (e.response?.data?.detail || e.message)); }
+            }}
           />
         </aside>
         <main className="flex-1 min-w-0">
@@ -880,6 +1034,16 @@ export default function App() {
         judgement={judgement}
         headnote={headnote}
         settings={settings}
+      />
+      <BulkProgressModal
+        jobId={bulkJobId}
+        onClose={() => setBulkJobId(null)}
+        onDone={() => {
+          setRefreshKey((k) => k + 1);
+          if (selectedId) {
+            axios.get(`${API}/headnotes/by-judgement/${selectedId}`).then(({ data }) => setHeadnote(data[0] || null));
+          }
+        }}
       />
     </div>
   );

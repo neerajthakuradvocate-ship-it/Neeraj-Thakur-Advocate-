@@ -836,6 +836,100 @@ async def export_docx(body: ExportRequest):
     )
 
 
+# ---------- BULK GENERATION ----------
+class BulkGenerateRequest(BaseModel):
+    judgement_ids: List[str]
+
+
+async def _run_bulk_job(job_id: str, jids: List[str]):
+    """Background worker: run the headnote pipeline for each judgement sequentially."""
+    for jid in jids:
+        await db.bulk_jobs.update_one(
+            {"id": job_id},
+            {"$set": {f"items.{jid}.status": "running", f"items.{jid}.started_at": utc_now_iso()}},
+        )
+        try:
+            j = await db.judgements.find_one({"id": jid}, {"_id": 0})
+            if not j:
+                await db.bulk_jobs.update_one(
+                    {"id": job_id},
+                    {"$set": {f"items.{jid}.status": "failed", f"items.{jid}.error": "Judgement not found"},
+                     "$inc": {"failed": 1, "completed": 1}},
+                )
+                continue
+            hn = await run_headnote_pipeline(j)
+            await db.bulk_jobs.update_one(
+                {"id": job_id},
+                {"$set": {
+                    f"items.{jid}.status": "done",
+                    f"items.{jid}.headnote_id": hn["id"],
+                    f"items.{jid}.confidence": hn.get("confidence", 0),
+                    f"items.{jid}.finished_at": utc_now_iso(),
+                }, "$inc": {"succeeded": 1, "completed": 1}},
+            )
+        except Exception as e:
+            logger.exception(f"Bulk job {job_id} failed for {jid}")
+            await db.bulk_jobs.update_one(
+                {"id": job_id},
+                {"$set": {f"items.{jid}.status": "failed", f"items.{jid}.error": str(e)[:200]},
+                 "$inc": {"failed": 1, "completed": 1}},
+            )
+    await db.bulk_jobs.update_one(
+        {"id": job_id},
+        {"$set": {"status": "done", "finished_at": utc_now_iso()}},
+    )
+
+
+@api_router.post("/bulk/generate")
+async def bulk_generate(body: BulkGenerateRequest):
+    jids = [x for x in body.judgement_ids if x]
+    if not jids:
+        raise HTTPException(400, "No judgement_ids provided")
+    if len(jids) > 25:
+        raise HTTPException(400, "Max 25 judgements per bulk job")
+    # Fetch titles so UI can show progress by name
+    docs = await db.judgements.find({"id": {"$in": jids}}, {"_id": 0, "id": 1, "title": 1}).to_list(50)
+    title_map = {d["id"]: d.get("title", "") for d in docs}
+    missing = [x for x in jids if x not in title_map]
+    if missing:
+        raise HTTPException(404, f"Judgements not found: {missing[:3]}")
+
+    job_id = str(uuid.uuid4())
+    items = {
+        jid: {"title": title_map[jid], "status": "queued"}
+        for jid in jids
+    }
+    job = {
+        "id": job_id,
+        "status": "running",
+        "total": len(jids),
+        "completed": 0,
+        "succeeded": 0,
+        "failed": 0,
+        "created_at": utc_now_iso(),
+        "items": items,
+        "order": jids,
+    }
+    await db.bulk_jobs.insert_one(job)
+    asyncio.create_task(_run_bulk_job(job_id, jids))
+    job.pop("_id", None)
+    return job
+
+
+@api_router.get("/bulk/jobs/{job_id}")
+async def bulk_job_status(job_id: str):
+    j = await db.bulk_jobs.find_one({"id": job_id}, {"_id": 0})
+    if not j:
+        raise HTTPException(404, "Job not found")
+    return j
+
+
+@api_router.get("/bulk/jobs")
+async def list_bulk_jobs():
+    jobs = await db.bulk_jobs.find({}, {"_id": 0, "items": 0}).sort("created_at", -1).to_list(20)
+    return jobs
+
+
 # ---------- SETUP ----------
 app.include_router(api_router)
 app.add_middleware(
@@ -854,11 +948,41 @@ async def shutdown_db_client():
 
 @app.on_event("startup")
 async def seed_landmarks():
-    """Seed 2 landmark cases so app is testable immediately."""
-    existing = await db.judgements.count_documents({})
-    if existing > 0:
-        return
+    """Seed 3 landmark cases so app is testable immediately. Idempotent."""
     seed_docs = [
+        {
+            "title": "Kesavananda Bharati Sripadagalvaru v. State of Kerala",
+            "court": "Supreme Court of India — 13-Judge Bench",
+            "date": "24 April 1973",
+            "citation": "(1973) 4 SCC 225",
+            "coram": "S.M. Sikri CJI, A.N. Grover, A.N. Ray, D.G. Palekar, H.R. Khanna, J.M. Shelat, K.K. Mathew, K.S. Hegde, M.H. Beg, P. Jaganmohan Reddy, S.N. Dwivedi, Y.V. Chandrachud, A.K. Mukherjea JJ.",
+            "parties": "His Holiness Kesavananda Bharati Sripadagalvaru v. State of Kerala",
+            "source": "seed",
+            "paragraphs": [
+                {"n": 1, "text": "The petitioner, His Holiness Kesavananda Bharati, head of the Edneer Mutt in Kasaragod, Kerala, moved this Court under Article 32 of the Constitution challenging the Kerala Land Reforms Act, 1963 as amended, which sought to impose restrictions on the management of the mutt's properties, as violative of Articles 14, 19(1)(f), 25, 26 and 31 of the Constitution."},
+                {"n": 2, "text": "The scope of the reference was widened to consider the correctness of the decision in I.C. Golaknath v. State of Punjab, (1967) 2 SCR 762, which had held that Parliament had no power to amend Part III of the Constitution so as to abridge or take away any of the fundamental rights."},
+                {"n": 3, "text": "The Twenty-fourth Constitutional Amendment Act, 1971, the Twenty-fifth Constitutional Amendment Act, 1971 and the Twenty-ninth Constitutional Amendment Act, 1972 were also under challenge, being enacted in the wake of the Golaknath decision."},
+                {"n": 4, "text": "The Attorney General appearing for the Union submitted that the amending power under Article 368 is a plenary power, wide enough to abrogate any provision of the Constitution including the fundamental rights, subject only to the procedural requirements laid down in Article 368 itself."},
+                {"n": 5, "text": "The petitioners contended that Parliament, being a creature of the Constitution, cannot destroy the very Constitution which brings it into existence, and that the amending power is confined by the essential features which give the Constitution its identity."},
+                {"n": 6, "text": "The following questions arise for consideration: (i) Whether the power of Parliament to amend the Constitution under Article 368 is unlimited, or (ii) is that power subject to any implied or inherent limitations arising from the very structure and character of the Constitution."},
+                {"n": 7, "text": "Held, by a majority of 7:6, that the power of Parliament to amend the Constitution under Article 368 is not unlimited and does not include the power to abrogate or damage the basic structure or essential features of the Constitution."},
+                {"n": 8, "text": "The basic structure of the Constitution is a limitation on the amending power. Though what constitutes the basic structure has been indicated illustratively and not exhaustively, features such as supremacy of the Constitution, republican and democratic form of government, secular character, separation of powers, and federal character are part of the basic structure."},
+                {"n": 9, "text": "The decision in I.C. Golaknath v. State of Punjab is overruled to the extent that it held that Parliament has no power to amend Part III of the Constitution. The 24th Constitutional Amendment is valid. The 25th Amendment is valid save that the second part of Article 31C which excluded judicial review of a declaration under it is invalid."},
+                {"n": 10, "text": "The 29th Constitutional Amendment, placing certain Kerala land reform statutes in the Ninth Schedule, is valid subject to the rider that the statutes so placed will still be open to challenge if they violate the basic structure of the Constitution."},
+                {"n": 11, "text": "The individual writ petitions on the Kerala Land Reforms Act shall now be placed before an appropriate bench for disposal in the light of this judgment. The reference is answered accordingly."},
+                {"n": 12, "text": "Every provision of the Constitution can be amended provided in the result the basic foundation and structure of the Constitution remains the same. The amending power cannot be used to make the Constitution lose its identity."},
+            ],
+            "acts": [
+                "Constitution of India — Article 368",
+                "Constitution of India — Article 32",
+                "Constitution of India — Article 13",
+                "Constitution of India — Article 31C",
+                "Constitution (24th Amendment) Act, 1971",
+                "Constitution (25th Amendment) Act, 1971",
+                "Constitution (29th Amendment) Act, 1972",
+                "Kerala Land Reforms Act, 1963",
+            ],
+        },
         {
             "title": "K.S. Puttaswamy (Retd.) v. Union of India",
             "court": "Supreme Court of India — 9-Judge Bench",
@@ -904,7 +1028,12 @@ async def seed_landmarks():
             "acts": ["Indian Penal Code, 1860 — Section 377", "Constitution of India — Article 14", "Constitution of India — Article 15", "Constitution of India — Article 21"],
         },
     ]
+    inserted = 0
     for s in seed_docs:
+        # Idempotent: skip if a seed with same title already exists
+        found = await db.judgements.find_one({"title": s["title"], "source": "seed"})
+        if found:
+            continue
         j = Judgement(
             title=s["title"], court=s["court"], date=s["date"], citation=s["citation"],
             coram=s["coram"], parties=s["parties"], source=s["source"],
@@ -913,4 +1042,6 @@ async def seed_landmarks():
         )
         d = j.model_dump()
         await db.judgements.insert_one(d)
-    logger.info("Seeded landmark judgements")
+        inserted += 1
+    if inserted:
+        logger.info(f"Seeded {inserted} landmark judgement(s)")
