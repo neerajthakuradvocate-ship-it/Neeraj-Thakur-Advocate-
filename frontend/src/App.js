@@ -90,14 +90,22 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
   const [urlInput, setUrlInput] = useState("");
   const [urlLoading, setUrlLoading] = useState(false);
 
-  async function loadLibrary() {
+  async function loadLibrary(searchTerm) {
     setLibLoading(true);
     try {
-      const { data } = await axios.get(`${API}/judgements`);
+      const url = searchTerm && searchTerm.trim()
+        ? `${API}/judgements?q=${encodeURIComponent(searchTerm.trim())}`
+        : `${API}/judgements`;
+      const { data } = await axios.get(url);
       setLibrary(data);
     } finally { setLibLoading(false); }
   }
-  useEffect(() => { loadLibrary(); }, [refreshKey]);
+  useEffect(() => { loadLibrary(query); }, [refreshKey]);
+  useEffect(() => {
+    const t = setTimeout(() => { if (tab === "library") loadLibrary(query); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, tab]);
 
   async function runKanoonSearch() {
     if (!query.trim()) return;
@@ -163,7 +171,7 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
           <input
             data-testid="kanoon-search-input"
             className="jp-input"
-            placeholder="Search Indian Kanoon or library…"
+            placeholder="Search library or Indian Kanoon…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && runKanoonSearch()}
@@ -231,9 +239,12 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
                   <BookOpen className="w-3 h-3" />
                   <span className="line-clamp-1">{j.court || "—"}</span>
                 </div>
-                <div className="flex items-center gap-1 mt-1">
+                <div className="flex items-center gap-1 mt-1 flex-wrap">
                   <span className="jp-badge">{j.source}</span>
                   {j.date && <span className="jp-badge">{j.date}</span>}
+                  {(j.tags || []).slice(0, 3).map((t) => (
+                    <span key={t} className="jp-badge jp-badge-slate">#{t}</span>
+                  ))}
                   <button
                     className="ml-auto opacity-0 group-hover:opacity-100 text-[var(--jp-crimson)]"
                     onClick={(e) => { e.stopPropagation(); deleteJ(j.id); }}
@@ -274,7 +285,112 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange }) {
 }
 
 /* ============== JUDGEMENT VIEWER PANE ============== */
-function JudgementViewer({ judgement, highlightPara, onClearHighlight }) {
+function NotesTagsPanel({ judgement, onUpdate }) {
+  const [notes, setNotes] = useState(judgement.notes || "");
+  const [tagInput, setTagInput] = useState("");
+  const [tags, setTags] = useState(judgement.tags || []);
+  const [saving, setSaving] = useState(false);
+  const [savedTick, setSavedTick] = useState(false);
+  const [open, setOpen] = useState(!!(judgement.notes || (judgement.tags || []).length));
+  const saveTimer = useRef(null);
+
+  useEffect(() => {
+    setNotes(judgement.notes || "");
+    setTags(judgement.tags || []);
+  }, [judgement.id]);
+
+  async function persist(payload) {
+    setSaving(true);
+    try {
+      const { data } = await axios.put(`${API}/judgements/${judgement.id}/notes`, payload);
+      onUpdate && onUpdate(data);
+      setSavedTick(true);
+      setTimeout(() => setSavedTick(false), 1500);
+    } finally { setSaving(false); }
+  }
+
+  function onNotesChange(v) {
+    setNotes(v);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => persist({ notes: v }), 700);
+  }
+
+  function addTag() {
+    const t = tagInput.trim().replace(/^#/, "");
+    if (!t || tags.includes(t)) { setTagInput(""); return; }
+    const next = [...tags, t];
+    setTags(next);
+    setTagInput("");
+    persist({ tags: next });
+  }
+
+  function removeTag(t) {
+    const next = tags.filter((x) => x !== t);
+    setTags(next);
+    persist({ tags: next });
+  }
+
+  return (
+    <div className="jp-card mb-6" data-testid="notes-tags-panel">
+      <button
+        className="w-full flex items-center justify-between px-4 py-2 text-left"
+        onClick={() => setOpen(!open)}
+        data-testid="toggle-notes-panel"
+      >
+        <div className="flex items-center gap-2">
+          <BookOpen className="w-4 h-4" style={{ color: "var(--jp-navy)" }} />
+          <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--jp-ink-2)" }}>
+            Advocate's Notes & Tags
+          </span>
+          {(notes || tags.length > 0) && <span className="jp-badge jp-badge-emerald">Saved</span>}
+          {saving && <span className="jp-badge jp-badge-amber shimmer">Saving…</span>}
+          {savedTick && !saving && <span className="jp-badge jp-badge-emerald"><Check className="w-3 h-3" /></span>}
+        </div>
+        <ChevronRight className={classNames("w-4 h-4 transition-transform", open && "rotate-90")} style={{ color: "var(--jp-ink-3)" }} />
+      </button>
+      {open && (
+        <div className="px-4 pb-4 space-y-3">
+          <div>
+            <label className="text-[10px] font-mono-court uppercase tracking-wider" style={{ color: "var(--jp-ink-3)" }}>Private notes</label>
+            <textarea
+              data-testid="judgement-notes-textarea"
+              className="jp-input mt-1 font-serif-legal"
+              rows={3}
+              placeholder="Your citation strategy, brief points, opposing arguments…"
+              value={notes}
+              onChange={(e) => onNotesChange(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="text-[10px] font-mono-court uppercase tracking-wider" style={{ color: "var(--jp-ink-3)" }}>Tags</label>
+            <div className="flex flex-wrap gap-1 mt-1 items-center">
+              {tags.map((t) => (
+                <span key={t} className="jp-badge jp-badge-slate flex items-center gap-1" data-testid={`tag-${t}`}>
+                  #{t}
+                  <button onClick={() => removeTag(t)} className="hover:text-[var(--jp-crimson)]"><X className="w-3 h-3" /></button>
+                </span>
+              ))}
+              <input
+                data-testid="tag-input"
+                className="jp-input !w-40 !py-1 !text-xs"
+                placeholder="add tag + Enter"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag(); } }}
+                onBlur={addTag}
+              />
+            </div>
+          </div>
+          <div className="text-[10.5px] italic" style={{ color: "var(--jp-ink-3)" }}>
+            Notes and tags are saved automatically and become searchable from the library sidebar.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function JudgementViewer({ judgement, highlightPara, onClearHighlight, onJudgementUpdate }) {
   const paraRefs = useRef({});
   useEffect(() => {
     if (highlightPara != null && paraRefs.current[highlightPara]) {
@@ -313,6 +429,7 @@ function JudgementViewer({ judgement, highlightPara, onClearHighlight }) {
             </div>
           )}
         </div>
+        <NotesTagsPanel judgement={judgement} onUpdate={onJudgementUpdate} />
         <div className="font-serif-legal text-[15px] leading-[1.75]">
           {judgement.paragraphs.map((p) => (
             <p
@@ -735,6 +852,7 @@ export default function App() {
             judgement={judgement}
             highlightPara={highlightPara}
             onClearHighlight={() => setHighlightPara(null)}
+            onJudgementUpdate={(updated) => { setJudgement(updated); setRefreshKey((k) => k + 1); }}
           />
         </main>
         <aside className="w-[440px] border-l shrink-0" style={{ borderColor: "var(--jp-border)" }}>

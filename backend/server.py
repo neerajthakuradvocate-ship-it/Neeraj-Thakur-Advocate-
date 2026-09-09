@@ -67,6 +67,7 @@ class Judgement(BaseModel):
     raw_text: str = ""
     acts: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
+    notes: str = ""
     created_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -559,8 +560,15 @@ async def upload_judgement(file: UploadFile = File(...), title: Optional[str] = 
 
 
 @api_router.get("/judgements")
-async def list_judgements():
-    items = await db.judgements.find({}, {"_id": 0, "raw_text": 0}).sort("created_at", -1).to_list(500)
+async def list_judgements(q: Optional[str] = None):
+    query = {}
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query = {"$or": [
+            {"title": rx}, {"court": rx}, {"citation": rx},
+            {"notes": rx}, {"tags": rx}, {"acts": rx},
+        ]}
+    items = await db.judgements.find(query, {"_id": 0, "raw_text": 0}).sort("created_at", -1).to_list(500)
     return items
 
 
@@ -569,6 +577,27 @@ async def get_judgement(jid: str):
     j = await db.judgements.find_one({"id": jid}, {"_id": 0})
     if not j:
         raise HTTPException(404, "Not found")
+    return j
+
+
+class UpdateJudgementNotes(BaseModel):
+    notes: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+@api_router.put("/judgements/{jid}/notes")
+async def update_judgement_notes(jid: str, body: UpdateJudgementNotes):
+    upd: Dict[str, Any] = {}
+    if body.notes is not None:
+        upd["notes"] = body.notes
+    if body.tags is not None:
+        upd["tags"] = [t.strip() for t in body.tags if t.strip()]
+    if not upd:
+        raise HTTPException(400, "Nothing to update")
+    res = await db.judgements.update_one({"id": jid}, {"$set": upd})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    j = await db.judgements.find_one({"id": jid}, {"_id": 0})
     return j
 
 
