@@ -68,6 +68,7 @@ class Judgement(BaseModel):
     acts: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     notes: str = ""
+    notes_updated_at: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -444,11 +445,64 @@ Return JSON: {{"facts":[{{"text":"one sentence", "paras":[int]}}]}}"""
     })
     cr = (parse.get("cases_relied") or []) + (parse.get("cases_distinguished") or [])
     if cr:
+        cr_sentences = []
+        for c in cr:
+            cite = c.get("cite") or ""
+            if not cite:
+                continue
+            cr_sentences.append({
+                "id": str(uuid.uuid4()),
+                "text": cite,
+                "paras": [x for x in (c.get("paras") or []) if x in valid_paras],
+                "citation_status": "unknown",
+                "citation_note": "",
+            })
+        # Optional: Gemini pass to classify citation health
+        if cr_sentences:
+            sys_h = (
+                "You are a legal citation health checker. For each cited case, determine its status "
+                "based ONLY on the given judgement text: good_law, overruled, affirmed, distinguished, "
+                "doubted, or relied. Return STRICT JSON only."
+            )
+            cite_list = "\n".join(f"- {s['text']}" for s in cr_sentences)
+            prompt_h = f"""Judgement paragraphs:
+
+{para_str}
+
+Cited cases to classify:
+{cite_list}
+
+Return JSON: {{"citations":[{{"cite":"exact cite", "status":"good_law|overruled|affirmed|distinguished|doubted|relied", "note":"short reason (<20 words)"}}]}}
+Use 'good_law' as the default when the current judgement does not treat the cited case negatively."""
+            try:
+                health = await _gemini_json(sys_h, prompt_h, session + "-H")
+                by_cite = {}
+                for item in health.get("citations", []):
+                    cite = (item.get("cite") or "").strip().lower()
+                    status = (item.get("status") or "").strip().lower()
+                    if status in ("good_law", "overruled", "affirmed", "distinguished", "doubted", "relied"):
+                        by_cite[cite] = (status, (item.get("note") or "").strip()[:120])
+                for s in cr_sentences:
+                    key = s["text"].strip().lower()
+                    # try exact then partial contains match
+                    hit = by_cite.get(key)
+                    if not hit:
+                        for k, v in by_cite.items():
+                            if k and (k in key or key in k):
+                                hit = v
+                                break
+                    if hit:
+                        s["citation_status"], s["citation_note"] = hit
+                    else:
+                        s["citation_status"] = "good_law"
+            except Exception as e:
+                logger.warning(f"citation health check failed: {e}")
+
         blocks.append({
             "id": str(uuid.uuid4()),
             "kind": "cases_referred",
             "label": "Cases Referred",
-            "sentences": [{"id": str(uuid.uuid4()), "text": c.get("cite", ""), "paras": [x for x in (c.get("paras") or []) if x in valid_paras]} for c in cr if c.get("cite")],
+            "sentences": cr_sentences,
             "status": "pending",
         })
 
@@ -590,8 +644,10 @@ async def update_judgement_notes(jid: str, body: UpdateJudgementNotes):
     upd: Dict[str, Any] = {}
     if body.notes is not None:
         upd["notes"] = body.notes
+        upd["notes_updated_at"] = utc_now_iso()
     if body.tags is not None:
         upd["tags"] = [t.strip() for t in body.tags if t.strip()]
+        upd["notes_updated_at"] = utc_now_iso()
     if not upd:
         raise HTTPException(400, "Nothing to update")
     res = await db.judgements.update_one({"id": jid}, {"$set": upd})
@@ -691,7 +747,22 @@ def _render_chawla_html(j: Dict[str, Any], h: Dict[str, Any], exp: ExportRequest
         elif b["kind"] == "issues":
             blocks_html.append(f"<div class='block'><div class='blabel'>Issues.—</div><div class='btext'>{joined}</div></div>")
         elif b["kind"] == "cases_referred":
-            items = "<br>".join(esc(s.get("text", "")) for s in b["sentences"])
+            def _cite_line(s):
+                st = s.get("citation_status")
+                labels = {
+                    "good_law": ("Good Law", "#155724"),
+                    "relied": ("Relied", "#155724"),
+                    "affirmed": ("Affirmed", "#155724"),
+                    "distinguished": ("Distinguished", "#855800"),
+                    "doubted": ("Doubted", "#855800"),
+                    "overruled": ("Overruled", "#8B1E1E"),
+                }
+                tag = ""
+                if st in labels:
+                    lbl, color = labels[st]
+                    tag = f"<span style='display:inline-block;font-size:9pt;color:{color};border:1px solid {color};border-radius:3px;padding:0 4px;margin-right:6px;'>{lbl}</span>"
+                return tag + esc(s.get("text", ""))
+            items = "<br>".join(_cite_line(s) for s in b["sentences"])
             blocks_html.append(f"<div class='block'><div class='blabel'>Cases Referred.—</div><div class='btext'>{items}</div></div>")
 
     body_paras = "\n".join(f"<p class='jpara'><span class='pn'>{p['n']}.</span> {esc(p['text'])}</p>" for p in j.get("paragraphs", []))
@@ -928,6 +999,60 @@ async def bulk_job_status(job_id: str):
 async def list_bulk_jobs():
     jobs = await db.bulk_jobs.find({}, {"_id": 0, "items": 0}).sort("created_at", -1).to_list(20)
     return jobs
+
+
+class BulkExportZipRequest(BaseModel):
+    advocate_name: Optional[str] = ""
+    firm_name: Optional[str] = ""
+    bar_council: Optional[str] = ""
+    chamber_address: Optional[str] = ""
+    include_letterhead: bool = True
+
+
+@api_router.post("/bulk/jobs/{job_id}/export-zip")
+async def bulk_export_zip(job_id: str, body: BulkExportZipRequest):
+    """After a bulk job finishes, package every successful headnote as a PDF and stream a single zip."""
+    import zipfile
+    job = await db.bulk_jobs.find_one({"id": job_id}, {"_id": 0})
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if job.get("status") != "done":
+        raise HTTPException(400, "Job still running")
+
+    items = job.get("items", {})
+    succeeded = [(jid, meta) for jid, meta in items.items() if meta.get("status") == "done" and meta.get("headnote_id")]
+    if not succeeded:
+        raise HTTPException(400, "No successful headnotes to export")
+
+    buf = io.BytesIO()
+    used_names: set = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for jid, meta in succeeded:
+            j = await db.judgements.find_one({"id": jid}, {"_id": 0})
+            h = await db.headnotes.find_one({"id": meta["headnote_id"]}, {"_id": 0})
+            if not j or not h:
+                continue
+            exp = ExportRequest(
+                judgement_id=jid, headnote_id=meta["headnote_id"],
+                advocate_name=body.advocate_name or "", firm_name=body.firm_name or "",
+                bar_council=body.bar_council or "", chamber_address=body.chamber_address or "",
+                include_letterhead=body.include_letterhead,
+            )
+            html = _render_chawla_html(j, h, exp)
+            pdf_bytes = HTML(string=html).write_pdf()
+            safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (j.get("title") or jid)[:80]).strip("_")
+            name = f"{safe}.pdf"
+            i = 2
+            while name in used_names:
+                name = f"{safe}_{i}.pdf"; i += 1
+            used_names.add(name)
+            zf.writestr(name, pdf_bytes)
+    buf.seek(0)
+    return Response(
+        content=buf.read(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=headnotes-{job_id[:8]}.zip"},
+    )
 
 
 # ---------- SETUP ----------

@@ -23,6 +23,21 @@ const BLOCK_ORDER = ["catchwords", "acts", "facts", "issues", "held", "ratio", "
 
 function classNames(...a) { return a.filter(Boolean).join(" "); }
 
+function relativeTime(iso) {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const diff = Math.max(0, (Date.now() - then) / 1000);
+  if (diff < 45) return "just now";
+  if (diff < 90) return "1 min ago";
+  if (diff < 3600) return `${Math.round(diff / 60)} min ago`;
+  if (diff < 7200) return "1 hour ago";
+  if (diff < 86400) return `${Math.round(diff / 3600)} hours ago`;
+  if (diff < 172800) return "yesterday";
+  if (diff < 604800) return `${Math.round(diff / 86400)} days ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
 /* ============== HEADER ============== */
 function AppHeader({ dark, setDark, onOpenSettings, onExport, hasHeadnote }) {
   return (
@@ -395,9 +410,16 @@ function NotesTagsPanel({ judgement, onUpdate }) {
           <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--jp-ink-2)" }}>
             Advocate's Notes & Tags
           </span>
-          {(notes || tags.length > 0) && <span className="jp-badge jp-badge-emerald">Saved</span>}
+          {(notes || tags.length > 0) && !saving && !savedTick && judgement.notes_updated_at && (
+            <span className="jp-badge jp-badge-emerald" data-testid="notes-updated-badge" title={new Date(judgement.notes_updated_at).toLocaleString()}>
+              Edited {relativeTime(judgement.notes_updated_at)}
+            </span>
+          )}
+          {(notes || tags.length > 0) && !judgement.notes_updated_at && !saving && !savedTick && (
+            <span className="jp-badge jp-badge-emerald">Saved</span>
+          )}
           {saving && <span className="jp-badge jp-badge-amber shimmer">Saving…</span>}
-          {savedTick && !saving && <span className="jp-badge jp-badge-emerald"><Check className="w-3 h-3" /></span>}
+          {savedTick && !saving && <span className="jp-badge jp-badge-emerald"><Check className="w-3 h-3" /> Saved</span>}
         </div>
         <ChevronRight className={classNames("w-4 h-4 transition-transform", open && "rotate-90")} style={{ color: "var(--jp-ink-3)" }} />
       </button>
@@ -669,6 +691,9 @@ function BlockCard({ block, onSetStatus, onEditSentence, onCiteClick }) {
               />
             ) : (
               <span>
+                {block.kind === "cases_referred" && s.citation_status && (
+                  <CitationHealthBadge status={s.citation_status} note={s.citation_note} />
+                )}
                 {s.text}
                 {s.paras && s.paras.length > 0 && s.paras.map((p) => (
                   <span
@@ -686,6 +711,30 @@ function BlockCard({ block, onSetStatus, onEditSentence, onCiteClick }) {
         ))}
       </div>
     </div>
+  );
+}
+
+function CitationHealthBadge({ status, note }) {
+  const map = {
+    good_law:      { label: "Good Law",      cls: "jp-badge-emerald", icon: "✓" },
+    relied:        { label: "Relied On",     cls: "jp-badge-emerald", icon: "✓" },
+    affirmed:      { label: "Affirmed",      cls: "jp-badge-emerald", icon: "✓" },
+    distinguished: { label: "Distinguished", cls: "jp-badge-amber",   icon: "≠" },
+    doubted:       { label: "Doubted",       cls: "jp-badge-amber",   icon: "?" },
+    overruled:     { label: "Overruled",     cls: "jp-badge-crimson", icon: "✕" },
+    unknown:       { label: "Unverified",    cls: "jp-badge",         icon: "•" },
+  };
+  const m = map[status] || map.unknown;
+  return (
+    <span
+      className={classNames("jp-badge mr-1.5 align-middle", m.cls)}
+      title={note || m.label}
+      data-testid={`citation-health-${status}`}
+      style={{ fontSize: "10px" }}
+    >
+      <span style={{ fontFamily: "'JetBrains Mono', monospace", marginRight: 3 }}>{m.icon}</span>
+      {m.label}
+    </span>
   );
 }
 
@@ -786,7 +835,12 @@ function CourtPreviewModal({ open, onClose, judgement, headnote, settings }) {
             if (b.kind === "cases_referred") return (
               <div key={b.id} style={{ margin: "8px 0" }}>
                 <span className="blabel">Cases Referred.—</span><br />
-                {b.sentences.map(s => <div key={s.id}>{s.text}</div>)}
+                {b.sentences.map(s => (
+                  <div key={s.id}>
+                    {s.citation_status && <CitationHealthBadge status={s.citation_status} note={s.citation_note} />}
+                    {s.text}
+                  </div>
+                ))}
               </div>
             );
             return (
@@ -812,9 +866,10 @@ function CourtPreviewModal({ open, onClose, judgement, headnote, settings }) {
 }
 
 /* ============== BULK PROGRESS MODAL ============== */
-function BulkProgressModal({ jobId, onClose, onDone }) {
+function BulkProgressModal({ jobId, onClose, onDone, settings }) {
   const [job, setJob] = useState(null);
   const [error, setError] = useState("");
+  const [zipping, setZipping] = useState(false);
   useEffect(() => {
     if (!jobId) return;
     let stop = false;
@@ -888,7 +943,33 @@ function BulkProgressModal({ jobId, onClose, onDone }) {
                 </div>
               ))}
             </div>
-            <div className="flex justify-end mt-4">
+            <div className="flex justify-end gap-2 mt-4">
+              {job.status === "done" && job.succeeded > 0 && (
+                <button
+                  data-testid="bulk-download-zip-button"
+                  className="jp-btn jp-btn-crimson"
+                  disabled={zipping}
+                  onClick={async () => {
+                    setZipping(true);
+                    try {
+                      const res = await axios.post(`${API}/bulk/jobs/${jobId}/export-zip`, {
+                        advocate_name: settings?.advocate_name || "",
+                        firm_name: settings?.firm_name || "",
+                        bar_council: settings?.bar_council || "",
+                        chamber_address: settings?.chamber_address || "",
+                        include_letterhead: settings?.include_letterhead ?? true,
+                      }, { responseType: "blob", timeout: 120000 });
+                      const url = window.URL.createObjectURL(new Blob([res.data]));
+                      const a = document.createElement("a");
+                      a.href = url; a.download = `headnotes-${jobId.slice(0, 8)}.zip`; a.click();
+                      window.URL.revokeObjectURL(url);
+                    } catch (e) { alert("Zip export failed"); }
+                    finally { setZipping(false); }
+                  }}
+                >
+                  {zipping ? <><Loader2 className="w-4 h-4 animate-spin" /> Preparing…</> : <><Download className="w-4 h-4" /> Download {job.succeeded} PDFs as ZIP</>}
+                </button>
+              )}
               <button
                 data-testid="bulk-close-button"
                 className="jp-btn jp-btn-primary"
@@ -1037,6 +1118,7 @@ export default function App() {
       />
       <BulkProgressModal
         jobId={bulkJobId}
+        settings={settings}
         onClose={() => setBulkJobId(null)}
         onDone={() => {
           setRefreshKey((k) => k + 1);
