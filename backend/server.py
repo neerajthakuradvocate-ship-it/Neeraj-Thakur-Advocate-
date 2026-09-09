@@ -69,6 +69,7 @@ class Judgement(BaseModel):
     tags: List[str] = Field(default_factory=list)
     notes: str = ""
     notes_updated_at: Optional[str] = None
+    overruled_by: List[Dict[str, Any]] = Field(default_factory=list)  # [{headnote_id, source_title, cite, note}]
     created_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -518,8 +519,58 @@ Use 'good_law' as the default when the current judgement does not treat the cite
     )
     doc = hn.model_dump()
     await db.headnotes.insert_one(doc)
+    # Propagate overruled flags: if this headnote flags any cite as overruled,
+    # find matching judgements in the library and record it on them.
+    await _propagate_overruled(judgement, doc)
     doc.pop("_id", None)
     return doc
+
+
+async def _propagate_overruled(source_judgement: Dict[str, Any], headnote: Dict[str, Any]):
+    """For each 'overruled' entry in the Cases Referred block, find library judgements whose title/citation contains
+    a distinctive substring of the cite and record the overruled reference on them."""
+    src_title = source_judgement.get("title", "")
+    hn_id = headnote.get("id", "")
+    for b in headnote.get("blocks", []):
+        if b.get("kind") != "cases_referred":
+            continue
+        for s in b.get("sentences", []):
+            if s.get("citation_status") != "overruled":
+                continue
+            cite = (s.get("text") or "").strip()
+            if not cite or len(cite) < 8:
+                continue
+            # Distinctive fragment: take part before " v. " if present
+            frag = cite.split(" v. ")[0].strip()
+            if len(frag) < 4:
+                frag = cite[:40]
+            frag_escaped = re.escape(frag)
+            rx = {"$regex": frag_escaped, "$options": "i"}
+            # Find matching judgements (exclude the source itself)
+            matches = await db.judgements.find(
+                {"$or": [{"title": rx}, {"citation": rx}], "id": {"$ne": source_judgement.get("id")}},
+                {"_id": 0, "id": 1, "title": 1},
+            ).to_list(20)
+            for m in matches:
+                # Skip if already recorded for this headnote
+                existing = await db.judgements.find_one(
+                    {"id": m["id"], "overruled_by.headnote_id": hn_id},
+                    {"_id": 0, "id": 1},
+                )
+                if existing:
+                    continue
+                await db.judgements.update_one(
+                    {"id": m["id"]},
+                    {"$push": {"overruled_by": {
+                        "headnote_id": hn_id,
+                        "source_judgement_id": source_judgement.get("id"),
+                        "source_title": src_title,
+                        "cite": cite,
+                        "note": s.get("citation_note", ""),
+                        "at": utc_now_iso(),
+                    }}},
+                )
+                logger.info(f"Marked {m['title']} as overruled by {src_title}")
 
 
 # ---------- ROUTES ----------
@@ -1053,6 +1104,20 @@ async def bulk_export_zip(job_id: str, body: BulkExportZipRequest):
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename=headnotes-{job_id[:8]}.zip"},
     )
+
+
+@api_router.get("/compare")
+async def compare_judgements(a: str, b: str):
+    """Return two judgements + their latest headnotes for side-by-side comparison."""
+    if a == b:
+        raise HTTPException(400, "Choose two different judgements")
+    jud_a = await db.judgements.find_one({"id": a}, {"_id": 0})
+    jud_b = await db.judgements.find_one({"id": b}, {"_id": 0})
+    if not jud_a or not jud_b:
+        raise HTTPException(404, "Judgement not found")
+    hn_a = await db.headnotes.find_one({"judgement_id": a}, {"_id": 0}, sort=[("created_at", -1)])
+    hn_b = await db.headnotes.find_one({"judgement_id": b}, {"_id": 0}, sort=[("created_at", -1)])
+    return {"a": {"judgement": jud_a, "headnote": hn_a}, "b": {"judgement": jud_b, "headnote": hn_b}}
 
 
 # ---------- SETUP ----------

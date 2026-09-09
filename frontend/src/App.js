@@ -4,7 +4,7 @@ import "@/App.css";
 import {
   Scale, Search, Upload, Sparkles, FileText, Download, Settings,
   Moon, Sun, Check, X, Edit3, ChevronRight, Loader2, Link as LinkIcon,
-  BookOpen, Gavel, Trash2, RefreshCw,
+  BookOpen, Gavel, Trash2, RefreshCw, Copy, GitCompare, AlertTriangle,
 } from "lucide-react";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
@@ -39,7 +39,7 @@ function relativeTime(iso) {
 }
 
 /* ============== HEADER ============== */
-function AppHeader({ dark, setDark, onOpenSettings, onExport, hasHeadnote }) {
+function AppHeader({ dark, setDark, onOpenSettings, onExport, hasHeadnote, onOpenCompare }) {
   return (
     <header className="flex items-center justify-between px-4 h-14 border-b" style={{ borderColor: "var(--jp-border)", background: "var(--jp-paper)" }}>
       <div className="flex items-center gap-3">
@@ -54,6 +54,14 @@ function AppHeader({ dark, setDark, onOpenSettings, onExport, hasHeadnote }) {
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <button
+          data-testid="open-compare-button"
+          className="jp-btn"
+          onClick={onOpenCompare}
+          title="Compare two judgements side-by-side"
+        >
+          <GitCompare className="w-4 h-4" /> Compare
+        </button>
         <button
           data-testid="export-court-pdf-button"
           className="jp-btn"
@@ -302,6 +310,16 @@ function LibraryPane({ selectedId, onSelect, refreshKey, onLibraryChange, onStar
                 <div className="font-serif-legal text-[14px] font-semibold leading-snug line-clamp-2">
                   {j.title}
                 </div>
+                {(j.overruled_by || []).length > 0 && (
+                  <div
+                    data-testid={`overruled-badge-${j.id}`}
+                    className="mt-1 flex items-center gap-1 text-[10.5px] font-semibold"
+                    style={{ color: "var(--jp-crimson)" }}
+                    title={`Marked overruled by: ${(j.overruled_by || []).map(o => o.source_title).join(", ")}`}
+                  >
+                    <AlertTriangle className="w-3 h-3" /> DEAD LAW · overruled by {j.overruled_by[0].source_title.split(" v.")[0]}
+                  </div>
+                )}
                 <div className="text-[11px] mt-1 flex items-center gap-2" style={{ color: "var(--jp-ink-3)" }}>
                   <BookOpen className="w-3 h-3" />
                   <span className="line-clamp-1">{j.court || "—"}</span>
@@ -617,6 +635,7 @@ function HeadnoteEditor({ judgement, headnote, setHeadnote, generating, pipeline
             onSetStatus={setBlockStatus}
             onEditSentence={editSentence}
             onCiteClick={onCiteClick}
+            judgementTitle={judgement.title}
           />
         ))}
         {headnote?.verification_notes?.length > 0 && (
@@ -632,8 +651,19 @@ function HeadnoteEditor({ judgement, headnote, setHeadnote, generating, pipeline
   );
 }
 
-function BlockCard({ block, onSetStatus, onEditSentence, onCiteClick }) {
+function BlockCard({ block, onSetStatus, onEditSentence, onCiteClick, judgementTitle }) {
   const [editing, setEditing] = useState(null);
+  const [copiedId, setCopiedId] = useState(null);
+  function copyCitation(s) {
+    const paras = (s.paras && s.paras.length) ? ` [¶ ${s.paras.join(", ")}]` : "";
+    const line = block.kind === "cases_referred"
+      ? s.text + paras
+      : `${judgementTitle || "Judgement"} — ${s.text}${paras}`;
+    navigator.clipboard.writeText(line).then(() => {
+      setCopiedId(s.id);
+      setTimeout(() => setCopiedId(null), 1300);
+    });
+  }
   const badgeMap = {
     approved: <span className="jp-badge jp-badge-emerald"><Check className="w-3 h-3" /> Approved</span>,
     rejected: <span className="jp-badge jp-badge-crimson"><X className="w-3 h-3" /> Rejected</span>,
@@ -690,7 +720,7 @@ function BlockCard({ block, onSetStatus, onEditSentence, onCiteClick }) {
                 onBlur={(e) => { if (e.target.value !== s.text) onEditSentence(block.id, s.id, e.target.value); }}
               />
             ) : (
-              <span>
+              <span className="group inline">
                 {block.kind === "cases_referred" && s.citation_status && (
                   <CitationHealthBadge status={s.citation_status} note={s.citation_note} />
                 )}
@@ -705,6 +735,15 @@ function BlockCard({ block, onSetStatus, onEditSentence, onCiteClick }) {
                     ¶ {p}
                   </span>
                 ))}
+                <button
+                  data-testid={`copy-citation-${s.id}`}
+                  className="ml-1 opacity-40 group-hover:opacity-100 inline-flex items-center align-middle transition-opacity"
+                  onClick={() => copyCitation(s)}
+                  title="Copy citation line"
+                  style={{ color: copiedId === s.id ? "var(--jp-emerald)" : "var(--jp-ink-3)" }}
+                >
+                  {copiedId === s.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                </button>
               </span>
             )}
           </div>
@@ -865,6 +904,123 @@ function CourtPreviewModal({ open, onClose, judgement, headnote, settings }) {
   );
 }
 
+/* ============== COMPARE MODAL ============== */
+function CompareModal({ open, onClose }) {
+  const [library, setLibrary] = useState([]);
+  const [aId, setAId] = useState("");
+  const [bId, setBId] = useState("");
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    axios.get(`${API}/judgements`).then(({ data }) => setLibrary(data));
+    setData(null); setErr("");
+  }, [open]);
+
+  async function runCompare() {
+    if (!aId || !bId || aId === bId) { setErr("Pick two different judgements."); return; }
+    setErr(""); setLoading(true);
+    try {
+      const { data } = await axios.get(`${API}/compare`, { params: { a: aId, b: bId } });
+      setData(data);
+    } catch (e) { setErr(e.response?.data?.detail || "Compare failed"); }
+    finally { setLoading(false); }
+  }
+
+  function renderBlocks(side) {
+    if (!side) return <div className="text-xs italic" style={{ color: "var(--jp-ink-3)" }}>—</div>;
+    const j = side.judgement;
+    const h = side.headnote;
+    if (!h) return (
+      <div className="text-xs italic" style={{ color: "var(--jp-ink-3)" }}>
+        No headnote generated yet for this judgement. Generate one first.
+      </div>
+    );
+    const wanted = ["held", "ratio", "obiter", "issues", "facts"];
+    const blocks = h.blocks.filter((b) => wanted.includes(b.kind) && b.sentences.length > 0);
+    return (
+      <div className="space-y-3">
+        <div className="text-[11px] font-mono-court" style={{ color: "var(--jp-ink-3)" }}>
+          {j.court}{j.citation ? ` · ${j.citation}` : ""}
+        </div>
+        {blocks.sort((a, b) => wanted.indexOf(a.kind) - wanted.indexOf(b.kind)).map((b) => (
+          <div key={b.id}>
+            <div className="text-[10px] font-mono-court uppercase tracking-wider mb-1" style={{ color: "var(--jp-crimson)" }}>{b.label}</div>
+            <div className="font-serif-legal text-[13.5px] leading-relaxed space-y-1.5">
+              {b.sentences.map((s) => (
+                <div key={s.id}>
+                  {s.text}
+                  {s.paras?.length > 0 && <span className="font-mono-court text-[10px] ml-1" style={{ color: "var(--jp-crimson)" }}> [¶ {s.paras.join(", ")}]</span>}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-start justify-center py-6 overflow-y-auto" onClick={onClose} data-testid="compare-modal">
+      <div className="jp-card p-5 w-full max-w-6xl mx-4" onClick={(e) => e.stopPropagation()} style={{ background: "var(--jp-paper)" }}>
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h3 className="font-serif-legal text-lg font-bold flex items-center gap-2"><GitCompare className="w-4 h-4" /> Compare Two Judgements</h3>
+            <div className="text-xs" style={{ color: "var(--jp-ink-3)" }}>
+              See how their Held, Ratio and Obiter diverge on the same statute.
+            </div>
+          </div>
+          <button className="jp-btn !p-1" onClick={onClose}><X className="w-4 h-4" /></button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 mb-3">
+          {[["A", aId, setAId], ["B", bId, setBId]].map(([lbl, val, setter]) => (
+            <div key={lbl}>
+              <label className="text-[10px] font-mono-court uppercase tracking-wider" style={{ color: "var(--jp-ink-3)" }}>Judgement {lbl}</label>
+              <select
+                data-testid={`compare-select-${lbl.toLowerCase()}`}
+                className="jp-input mt-1"
+                value={val}
+                onChange={(e) => setter(e.target.value)}
+              >
+                <option value="">— pick a judgement —</option>
+                {library.map((j) => (
+                  <option key={j.id} value={j.id}>{j.title.slice(0, 90)}</option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 mb-4">
+          <button
+            data-testid="compare-run-button"
+            className="jp-btn jp-btn-primary"
+            onClick={runCompare}
+            disabled={loading || !aId || !bId || aId === bId}
+          >
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <GitCompare className="w-4 h-4" />} Compare
+          </button>
+          {err && <span className="text-xs" style={{ color: "var(--jp-crimson)" }}>{err}</span>}
+        </div>
+        {data && (
+          <div className="grid grid-cols-2 gap-4 max-h-[65vh] overflow-y-auto jp-scroll">
+            {[data.a, data.b].map((side, i) => (
+              <div key={i} className="jp-card p-3">
+                <div className="font-serif-legal font-bold text-[14px] mb-1 pb-2 border-b" style={{ borderColor: "var(--jp-border)" }}>
+                  {side.judgement.title}
+                </div>
+                {renderBlocks(side)}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ============== BULK PROGRESS MODAL ============== */
 function BulkProgressModal({ jobId, onClose, onDone, settings }) {
   const [job, setJob] = useState(null);
@@ -998,6 +1154,7 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [bulkJobId, setBulkJobId] = useState(null);
   const [settings, setSettings] = useState(() => {
     try { return JSON.parse(localStorage.getItem("jp_settings") || "{}"); } catch { return {}; }
@@ -1066,6 +1223,7 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onExport={onExport}
         hasHeadnote={!!headnote}
+        onOpenCompare={() => setCompareOpen(true)}
       />
       <div className="flex-1 flex overflow-hidden">
         <aside className="w-80 border-r shrink-0" style={{ borderColor: "var(--jp-border)", background: "var(--jp-elev)" }}>
@@ -1127,6 +1285,7 @@ export default function App() {
           }
         }}
       />
+      <CompareModal open={compareOpen} onClose={() => setCompareOpen(false)} />
     </div>
   );
 }
